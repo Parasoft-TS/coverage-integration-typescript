@@ -1,0 +1,30 @@
+# CTP application base URL, not the /welcome UI page.
+parasoft.coverage.integration.ctp.url=https://ctp.example.test/em/
+parasoft.coverage.integration.ctp.envId=1
+parasoft.coverage.integration.dtp.sessionTag=playwright-typescript-example
+
+# Publish coverage and test results to DTP; optional, defaults to true.
+# False still collects coverage in CTP but does not publish to DTP.
+parasoft.coverage.integration.dtp.publish=true
+
+# Supply these through your shell or CI credentials manager.
+parasoft.coverage.integration.ctp.auth.username=${env_var:CTP_USERNAME}
+parasoft.coverage.integration.ctp.auth.password=${env_var:CTP_PASSWORD}
+
+# For bearer authentication, remove the two Basic auth properties above.
+# parasoft.coverage.integration.ctp.auth.token=${env_var:CTP_TOKEN}
+
+# Required for multi-user agents; omit userId for single-user agents.
+# Use a unique operator ID for each concurrent run or CI shard.
+parasoft.coverage.integration.ctp.userId=${env_var:CTP_USER_ID}
+
+# Enable only with CTP 2026.2+ and compatible multi-user agents.
+# With false, configure Playwright workers: 1.
+# With true, increase Playwright workers; parallelId values are automatic per test.
+parasoft.coverage.integration.parallel.test.enabled=false
+
+# This file uses only the Java coverage-integration property names.
+# TypeScript-only HTTP exceptions and timeouts use PARASOFT_COVERAGE_* environment
+# variables documented in README.md, not additional properties in this file.
+# Local certificate bypass uses PARASOFT_COVERAGE_IGNORE_HTTPS_ERRORS in the
+# runner environment only. Leave it unset for normal HTTPS certificate verification.

@@ -1,0 +1,55 @@
+{
+  "name": "coverage-integration-typescript",
+  "version": "0.1.6",
+  "private": true,
+  "description": "TypeScript Playwright integration with Parasoft CTP for Java application coverage",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "files": [
+    "dist",
+    "examples",
+    "coverage-integration.properties.example",
+    "README.md",
+    "SECURITY.md"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./playwright": {
+      "types": "./dist/playwright.d.ts",
+      "default": "./dist/playwright.js"
+    },
+    "./global-setup": {
+      "types": "./dist/global-setup.d.ts",
+      "default": "./dist/global-setup.js"
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:release": "node scripts/build-stable-release.mjs",
+    "test": "npm run build && node --test tests/integration.test.ts",
+    "test:consumer": "npm run build && node --test --test-name-pattern=installed-package tests/integration.test.ts",
+    "test:conformance": "npm run build && node --test --test-name-pattern=conformance: tests/integration.test.ts",
+    "test:security": "npm run build && node --test --test-name-pattern=security: tests/integration.test.ts",
+    "test:tls": "npm run build && node --test --test-name-pattern=TLS tests/integration.test.ts",
+    "security:audit": "npm audit --audit-level=low",
+    "verify": "npm run security:audit && npm test",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "properties": "1.2.1"
+  },
+  "peerDependencies": {
+    "@playwright/test": ">=1.56.0 <2"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@types/node": "26.6.6",
+    "selfsigned": "5.5.0",
+    "typescript": "7.0.2"
+  }
+}
