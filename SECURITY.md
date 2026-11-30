@@ -2,7 +2,7 @@
 
 ## Scope and Verification
 
-Version 0.1.6 is a hardened example TypeScript integration for Playwright and the
+Version 0.1.7 is a hardened example TypeScript integration for Playwright and the
 Java Application Coverage Agent through CTP. It is not a security certification
 or a claim that the code has no bugs or CVEs.
 
@@ -130,6 +130,25 @@ permissions. Assign a different coverage operator ID to each concurrent run or
 CI shard. Avoid shared operator IDs that could mix or control another session.
 
 ## Implemented Safeguards
+
+### Console Logging
+
+Console diagnostics support level filtering and optional per-client sinks without
+changing CTP lifecycle/security checks or the nine shared properties. Logging is
+included in version `0.1.7`; the retained `0.1.6` release archive is unchanged.
+
+Logs use fixed messages and allowlisted scalar fields, not raw settings, request
+headers/bodies, full URLs, response messages/bodies, test failure text, or transport
+exception objects. Configured usernames, passwords, tokens, their URL-encoded
+forms, and Basic authentication values are redacted from dynamic fields. Fields
+are bounded and control characters are removed to limit terminal/log injection.
+Synchronous and asynchronous sink failures are contained. Security warnings about
+insecure TLS remain enabled independently of the selected logging level.
+
+This is not a general-purpose secret detector: application credentials and secrets
+unknown to the coverage client must not be embedded in test identifiers. Logs
+can contain operator IDs and test names. Restrict their access and retention;
+custom sink implementations remain the caller's responsibility.
 
 ### Browser Redirect Correlation
 
@@ -265,7 +284,7 @@ passwords, tokens, session dumps, or raw response bodies in public issues.
 npm ci --ignore-scripts
 npm run verify
 npm run build:release
-tar -tzf releases/coverage-integration-typescript-0.1.6.tgz
+tar -tzf releases/coverage-integration-typescript.tgz
 ```
 
 Use `npm run security:audit` for the advisory check or `npm run test:security` for

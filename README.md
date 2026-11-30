@@ -1,7 +1,6 @@
 # Parasoft Application Coverage for TypeScript Playwright Tests
 
-Coverage Integration reports test execution and Java application coverage to Parasoft Continuous Testing Platform (CTP). CTP publishes results to its
-configured Parasoft DTP destination.
+Coverage Integration reports test execution and Java application coverage to Parasoft Continuous Testing Platform (CTP). CTP publishes results to its configured Parasoft DTP destination.
 
 Supported integration: **Playwright Test for TypeScript**. The Java application is measured by the Parasoft Application Coverage Agent; this package does not instrument TypeScript or install the Java agent. It is distributed as a standard npm tarball (`.tgz`), rather than through a public registry.
 
@@ -12,16 +11,18 @@ As an end user, your workflow is:
 3. Update Playwright once: add the package's setup hook to your configuration and change the test import in the tests to be covered.
 4. Run your normal Playwright test command. Collection and publication are automatic.
 
-You do not write a setup implementation, start sessions yourself, or run a
-separate publishing command. The Java agent and CTP/DTP environment must already be prepared as described under [Requirements](#requirements).
+You do not write a setup implementation, start sessions yourself, or run a separate publishing command. The Java agent and CTP/DTP environment must already be prepared as described under [Requirements](#requirements).
 
 ## Table of Contents
 
 - [Requirements](#requirements)
+- [Build the Release (Maintainers)](#build-the-release-maintainers)
 - [Installation](#installation)
 - [Coverage Configuration](#coverage-configuration)
 - [Playwright Integration](#playwright-integration)
+- [Bundled Example](#bundled-example)
 - [Running Tests and Reporting Coverage](#running-tests-and-reporting-coverage)
+- [Logging](#logging)
 - [HTTPS Configuration](#https-configuration)
 - [Browser Support](#browser-support)
 
@@ -34,28 +35,7 @@ separate publishing command. The Java agent and CTP/DTP environment must already
 
 Agent settings and DTP build/coverage-image configuration are separate from this npm package. Do not add them to the integration properties below.
 
-## Installation
-
-Obtain `coverage-integration-typescript-0.1.6.tgz` from your package maintainer. It
-contains the compiled JavaScript, TypeScript declarations, package metadata,
-this guide, security notes, properties template, and examples. Consumers do not
-need to extract the archive or build the library.
-
-From your existing Playwright test project, install the tarball using its actual
-path:
-
-```sh
-npm install --save-dev /path/to/coverage-integration-typescript-0.1.6.tgz
-npx playwright install chromium
-```
-
-On Windows, use `npm.cmd`/`npx.cmd` if PowerShell blocks script shims, and activate your Node.js version manager in the terminal if needed. On Linux, provisioning may also require `npx playwright install --with-deps chromium` with appropriate permissions.
-
-Keep your project's lockfile and make the tarball available at its recorded path
-on other workstations and CI runners, for example under `vendor/` in your test
-repository. Use `npm ci` for clean installs. No `--install-links` flag is needed.
-
-### Build the Release (Maintainers)
+## Build the Release (Maintainers)
 
 From this library's source project directory, not your Playwright test project:
 
@@ -63,13 +43,26 @@ From this library's source project directory, not your Playwright test project:
 npm run build:release
 ```
 
-This creates `releases/coverage-integration-typescript-0.1.6.tgz` and
-`releases/SHA256SUMS.txt`, with no version subdirectory. Share the tarball; users
-install it directly with npm using the command above.
+This creates `releases/coverage-integration-typescript.tgz` and `releases/SHA256SUMS.txt`, with no version subdirectory. Share the tarball; users install it directly with npm as described under [Installation](#installation).
 
-The project root contains the stable `0.1.6` TypeScript source. The release
-command clean-compiles that source and packages the resulting library.
-`npm run build` compiles the same source without creating the tarball.
+The release command clean-compiles the current source and packages the resulting library. Version `0.1.7` includes console logging; the existing `0.1.6` tarball is retained unchanged. Checksums cover all retained stable release tarballs. `npm run build` compiles the same source without creating the tarball.
+
+## Installation
+
+Obtain `coverage-integration-typescript.tgz` from your package maintainer. It contains the compiled JavaScript, TypeScript declarations, package metadata, this guide, security notes, properties template, and examples. Consumers do not need to extract the archive or build the library.
+
+From that test project's root, install it directly without extracting it:
+
+```sh
+npm install --save-dev ./path/to/coverage-integration-typescript.tgz
+npx playwright install chromium
+```
+
+On Windows, use `npm.cmd`/`npx.cmd` if PowerShell blocks script shims, and activate your Node.js version manager in the terminal if needed. On Linux, provisioning may also require `npx playwright install --with-deps chromium` with appropriate permissions.
+
+Keep your project's lockfile and make the tarball available at its recorded path on other workstations and CI runners, for example under `vendor/` in your test repository. Use `npm ci` for clean installs. No `--install-links` flag is needed.
+
+The tarball filename is fixed. `SHA256SUMS.txt` identifies the exact build, not the semantic version; `npm ls` shows the installed version from the embedded package metadata. When replacing the tarball, rerun the install command and commit the updated lockfile with it. `npm ci` uses the locked integrity value, not automatically the latest tarball contents.
 
 ## Coverage Configuration
 
@@ -144,6 +137,10 @@ Keep your existing test actions and assertions. The setup and fixtures manage se
 
 Start with one worker. Parallel coverage requires CTP 2026.2 or later, compatible multi-user agents, and `parasoft.coverage.integration.parallel.test.enabled=true` before increasing the Playwright worker count. Use different operator IDs for separate runs or CI shards.
 
+## Bundled Example
+
+The [Playwright example guide](examples/playwright/README.md) walks through installing the versionless tarball, configuring CTP and the application URL, merging the setup hook, importing the shared fixtures, and enabling debug logs. These files belong in an existing ES-module Playwright project; the example folder is not a standalone npm project. No manual coverage API calls are needed.
+
 ## Running Tests and Reporting Coverage
 
 Once the steps above are complete, run your usual Playwright command from the test project's working directory, for example:
@@ -160,6 +157,32 @@ Verify both destinations:
 - CTP/DTP results must show the intended environment, operator, session tag, application build and nonzero Java coverage attributed to the expected tests.
 
 A passing browser test alone does not prove Java coverage was collected. The library does not upload Playwright's HTML report or configure DTP for you. Coverage API/correlation failures block automatic publication. Inspect CTP before retrying an operation whose remote outcome is uncertain.
+
+## Logging
+
+Console logging is available in version `0.1.7`. Consumers of `0.1.6` must install the new tarball to use it.
+
+Console logging defaults to `info`: session start/stop, publication start/success, and disabled publication are visible. Failures, blocked publication, and warnings are also reported. Set `PARASOFT_COVERAGE_LOG_LEVEL` to `debug`, `info`, `warn`, `error`, or `off`. Debug adds test identifiers/results, authentication mode, sanitized request operations/HTTP status, and intermediate publication status.
+
+CMD:
+
+```bat
+set "PARASOFT_COVERAGE_LOG_LEVEL=debug"
+npx playwright test
+```
+
+PowerShell:
+
+```powershell
+$env:PARASOFT_COVERAGE_LOG_LEVEL = 'debug'
+npx playwright test
+```
+
+The setting applies to setup and Playwright workers. It is an environment variable, not a coverage property; this library does not load `.env` itself. The levels and lifecycle events follow the Java integration, but Node console formatting and configuration replace SLF4J. Existing TLS security warnings remain independent of the log level, including `off`.
+
+Direct API users may pass `logLevel` and a `logSink(level, message)` callback to the client constructor or as the second argument to `createFromSettings`. Explicit levels override the environment. Sink exceptions/rejections do not interrupt collection or cleanup. Custom sinks are local to their client, not automatically forwarded to Playwright workers.
+
+Logs omit credentials, authorization headers, full URLs/query strings, raw response bodies, and test failure messages. Configured credentials are redacted from dynamic fields; control characters are removed and fields are bounded. Debug logs still contain test names and coverage operator IDs, so keep them private and avoid embedding application credentials or other secrets in test names.
 
 ## HTTPS Configuration
 
@@ -191,8 +214,7 @@ Automatic multi-user page correlation requires the Chromium engine. Microsoft Ed
 
 ### Select a Browser
 
-With the named projects in the [configuration example](#playwright-integration),
-run bundled Chromium:
+With the named projects in the [configuration example](#playwright-integration), run bundled Chromium:
 
 ```sh
 npx playwright test --project=chromium
@@ -218,13 +240,8 @@ Each project runs the selected tests. With `workers: 1`, they run serially in th
 | Microsoft Edge | `browserName: 'chromium', channel: 'msedge'` | Validated with installed Edge on Windows. No additional proxy or proxy-certificate setup. |
 | Google Chrome | `browserName: 'chromium', channel: 'chrome'` | Chromium-based, but not separately validated with this package. Requires installed Chrome. |
 
-Browser selection belongs in Playwright configuration, not in coverage
-properties. The existing default is unchanged unless you edit your own browser
-projects or channel. Do not install or replace system browsers just to use this
-package without approval.
+Browser selection belongs in Playwright configuration, not in coverage properties. The existing default is unchanged unless you edit your own browser projects or channel. Do not install or replace system browsers just to use this package without approval.
 
-The current automatic safeguard supports Chromium-based browsers. Internet
-Explorer and Edge IE mode are not supported by Playwright. Separately created
-pages and popups require their own redirect-attribution validation.
+The current automatic safeguard supports Chromium-based browsers. Internet Explorer and Edge IE mode are not supported by Playwright. Separately created pages and popups require their own redirect-attribution validation.
 
 Automatic correlation is scoped to the application's origin/context path. Custom/persistent contexts, standalone API requests, WebSockets, and other origins need explicit integration. Routing disables browser cache and blocks service workers. This is a Playwright integration, not a port of the Java project's other framework adapters.

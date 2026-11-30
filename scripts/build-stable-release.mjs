@@ -73,10 +73,17 @@ try {
   assert.ok(!expected.some(file => /\.(tgz|zip|key)$|experimental-firefox|node_modules/.test(file)));
   assert.ok((await readFile(join(root, 'package.json'))).equals(sourceManifest), 'Source metadata changed during release packaging.');
   await mkdir(release, { recursive: true });
-  const destination = join(release, packed.filename);
+  const destination = join(release, `${source.name}.tgz`);
   await cp(candidate, destination);
   const checksum = hash(await readFile(destination));
-  await writeFile(join(release, 'SHA256SUMS.txt'), `${checksum}  ${packed.filename}\n`);
+  const checksums = [];
+  for (const filename of (await readdir(release)).sort()) {
+    if (filename === `${source.name}.tgz`
+      || (filename.startsWith(`${source.name}-`) && /^\d+\.\d+\.\d+\.tgz$/.test(filename.slice(source.name.length + 1)))) {
+      checksums.push(`${hash(await readFile(join(release, filename)))}  ${filename}`);
+    }
+  }
+  await writeFile(join(release, 'SHA256SUMS.txt'), checksums.join('\n') + '\n');
   await rm(join(release, `${folderName}.zip`), { force: true });
   console.log(`Created ${destination}`);
   console.log(`SHA256 ${checksum}`);
