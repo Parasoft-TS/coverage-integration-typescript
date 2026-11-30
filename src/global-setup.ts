@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CoverageApiClient } from './client.js';
 import { loadSettings } from './settings.js';
+import { createCoverageLogger } from './logging.js';
 
 /**
  * Starts one coverage session for a Playwright invocation.
@@ -21,6 +22,7 @@ export default async function globalSetup(config: FullConfig): Promise<() => Pro
     throw new Error('PARASOFT_COVERAGE_PUBLISH is no longer supported. Use parasoft.coverage.integration.dtp.publish in the properties file.');
   }
   const client = new CoverageApiClient(settings);
+  const logger = createCoverageLogger();
   const stateDirectory = mkdtempSync(join(tmpdir(), 'parasoft-coverage-'));
   try {
     process.env.PARASOFT_COVERAGE_SESSION_ID = await client.startSession();
@@ -33,11 +35,10 @@ export default async function globalSetup(config: FullConfig): Promise<() => Pro
     try {
       await client.stopSession();
       if (existsSync(join(stateDirectory, 'coverage-failed'))) {
+        logger.error('Automatic publication blocked because a worker reported a coverage integration failure');
         throw new Error('A worker reported a coverage integration failure; automatic publication was blocked. Inspect CTP before publishing manually.');
       }
-      if (settings.publishEnabled !== false) {
-        await client.publishResults({ testConfig: process.env.PARASOFT_COVERAGE_TEST_CONFIG });
-      }
+      await client.publishResults({ testConfig: process.env.PARASOFT_COVERAGE_TEST_CONFIG });
     } finally {
       delete process.env.PARASOFT_COVERAGE_SESSION_ID;
       delete process.env.PARASOFT_COVERAGE_STATE_DIRECTORY;

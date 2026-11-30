@@ -12,12 +12,71 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { CoverageApiClient, CoverageClient, loadSettings, parseSettings } from '../dist/index.js';
+import type { CoverageLogLevel, CoverageLogSink } from '../dist/index.js';
 import { isCoverageTarget, mergeBaggage } from '../dist/playwright.js';
 import globalSetup from '../dist/global-setup.js';
+import { createCoverageLogger } from '../dist/logging.js';
 import type { FullConfig } from '@playwright/test';
 
 const prefix = 'parasoft.coverage.integration.';
 const settingsText = `${prefix}ctp.url=http://127.0.0.1:8080/em/\n${prefix}ctp.envId=1\n`;
+
+test('logging: levels filter output and invalid levels fail before use', () => {
+  for (const [level, expected] of [
+    ['debug', ['debug', 'info', 'warn', 'error']],
+    ['info', ['info', 'warn', 'error']],
+    ['warn', ['warn', 'error']],
+    ['error', ['error']],
+    ['off', []],
+  ] as const) {
+    const entries: string[] = [];
+    const logger = createCoverageLogger({ level, sink: entryLevel => { entries.push(entryLevel); } });
+    logger.debug('Debug');
+    logger.info('Info');
+    logger.warn('Warning');
+    logger.error('Error');
+    assert.deepEqual(entries, expected);
+  }
+  assert.throws(() => createCoverageLogger({ level: 'invalid' as 'info' }), /LOG_LEVEL must be/);
+});
+
+test('logging: fields are redacted, bounded and protected against console injection', async () => {
+  const entries: string[] = [];
+  const logger = createCoverageLogger({ level: 'debug', secrets: ['fixture-secret'], sink: (_level, message) => { entries.push(message); } });
+  logger.debug('Test event', { test: 'fixture-secret\n\u001b[31m\u2028forged', testCase: 'long'.repeat(1000) });
+  assert.ok(!entries[0].includes('fixture-secret'));
+  assert.ok(entries[0].includes('[REDACTED]'));
+  assert.ok(!/[\n\r\u001b\u2028]/.test(entries[0]));
+  assert.ok(entries[0].length < 800);
+  const broken = createCoverageLogger({ level: 'debug', sink: () => { throw new Error('Sink failure'); } });
+  assert.doesNotThrow(() => broken.info('Still safe'));
+  const rejected = createCoverageLogger({ level: 'debug', sink: async () => { throw new Error('Async sink failure'); } });
+  rejected.info('Still safe asynchronously');
+  await new Promise(resolve => setImmediate(resolve));
+});
+
+test('logging: environment selects console verbosity and explicit options take precedence', context => {
+  const previous = process.env.PARASOFT_COVERAGE_LOG_LEVEL;
+  const entries: string[] = [];
+  context.mock.method(console, 'debug', (message: string) => { entries.push(message); });
+  context.mock.method(console, 'info', (message: string) => { entries.push(message); });
+  try {
+    delete process.env.PARASOFT_COVERAGE_LOG_LEVEL;
+    const normal = createCoverageLogger();
+    normal.debug('Hidden');
+    normal.info('Visible');
+    assert.equal(entries.length, 1);
+    process.env.PARASOFT_COVERAGE_LOG_LEVEL = 'debug';
+    createCoverageLogger().debug('Debug enabled');
+    assert.equal(entries.length, 2);
+    process.env.PARASOFT_COVERAGE_LOG_LEVEL = 'invalid';
+    assert.throws(() => createCoverageLogger(), /LOG_LEVEL must be/);
+    assert.doesNotThrow(() => createCoverageLogger({ level: 'off' }));
+  } finally {
+    if (previous === undefined) delete process.env.PARASOFT_COVERAGE_LOG_LEVEL;
+    else process.env.PARASOFT_COVERAGE_LOG_LEVEL = previous;
+  }
+});
 
 test('Java-style properties resolve environment references without exposing credentials', () => {
   const settings = parseSettings(settingsText + `${prefix}ctp.auth.password=\${env_var:CTP_PASSWORD}\n`, { CTP_PASSWORD: 'fixture-secret', PARASOFT_COVERAGE_ALLOW_INSECURE_HTTP: 'true' });
@@ -33,10 +92,14 @@ test('configuration rejects invalid environment IDs and the UI welcome URL', () 
   assert.throws(() => parseSettings(settingsText + `${prefix}parallel.test.enabled=true\n`), /requires property/);
 });
 
-function mockClient(responses: Array<object | number>, extra = '', runtimeOptions: NodeJS.ProcessEnv = {}) {
+function mockClient(responses: Array<object | number>, extra = '', runtimeOptions: NodeJS.ProcessEnv = {}, loggingOptions: {
+  logLevel?: CoverageLogLevel;
+  logSink?: CoverageLogSink;
+} = {}) {
   const calls: Array<{ url: URL; options: RequestInit; body: Record<string, unknown> }> = [];
   const settings = parseSettings(settingsText + extra, { PARASOFT_COVERAGE_ALLOW_INSECURE_HTTP: 'true', ...runtimeOptions });
   const client = new CoverageApiClient(settings, {
+    ...loggingOptions,
     fetch: (async (input: string | URL | Request, options: RequestInit = {}) => {
       calls.push({ url: new URL(String(input)), options, body: JSON.parse(String(options.body ?? '{}')) });
       const next = responses.shift();
@@ -50,6 +113,92 @@ function mockClient(responses: Array<object | number>, extra = '', runtimeOption
   });
   return { client, calls };
 }
+
+test('logging: lifecycle and publication follow Java event levels without leaking secrets', async () => {
+  const entries: Array<{ level: string; message: string }> = [];
+  const extra = `${prefix}ctp.auth.username=fixture-login\n${prefix}ctp.auth.password=fixture-password\n`;
+  const { client } = mockClient([
+    { session: 'fixture-password' }, {}, {}, {}, {},
+    { status: 'PUBLISHING', message: 'SERVER_SECRET' },
+    { status: 'PUBLISHING', message: 'SERVER_SECRET' }, { status: 'PUBLISHED', message: 'SERVER_SECRET' },
+  ], extra, { PARASOFT_COVERAGE_PUBLISH_POLL_INTERVAL_MS: '1' }, {
+    logLevel: 'debug', logSink: (level, message) => { entries.push({ level, message }); },
+  });
+  await client.startSession();
+  const context = await client.startTest('fixture-password', 'fixture-login');
+  await client.stopTest(context, 'PASS', 'DO_NOT_LOG_TEST_MESSAGE');
+  await client.stopSession();
+  await client.publishResults({ testConfig: 'PRIVATE_QUERY' });
+  const output = entries.map(entry => entry.message).join('\n');
+  for (const secret of ['fixture-login', 'fixture-password', 'SERVER_SECRET', 'DO_NOT_LOG_TEST_MESSAGE', 'PRIVATE_QUERY', Buffer.from('fixture-login:fixture-password').toString('base64')]) {
+    assert.ok(!output.includes(secret), `Logging exposed ${secret}`);
+  }
+  const count = (level: string, text: string) => entries.filter(entry => entry.level === level && entry.message.includes(text)).length;
+  assert.equal(count('info', 'Starting Parasoft coverage session'), 1);
+  assert.equal(count('info', 'Stopping Parasoft coverage session'), 1);
+  assert.equal(count('info', 'Publishing coverage and test results to DTP...'), 1);
+  assert.equal(count('info', 'Successfully published coverage and results to DTP.'), 1);
+  assert.equal(count('debug', 'Coverage publication in progress'), 2);
+  assert.equal(count('debug', 'Started Parasoft coverage test'), 1);
+  assert.equal(count('debug', 'Stopped Parasoft coverage test'), 1);
+  assert.ok(output.includes('authentication="basic"'));
+  assert.ok(output.includes('status=200'));
+});
+
+test('logging: disabled publication and errors are reported once without changing failures', async () => {
+  const entries: string[] = [];
+  const logging = { logLevel: 'info' as const, logSink: (_level: string, message: string) => { entries.push(message); } };
+  const disabled = mockClient([], `${prefix}dtp.publish=false\n`, {}, logging);
+  await disabled.client.publishResults();
+  assert.equal(disabled.calls.length, 0);
+  assert.equal(entries.filter(entry => entry.includes('disabled; skipping publication')).length, 1);
+  for (const failure of [500, { status: 'ERROR', message: 'PRIVATE_SERVER_MESSAGE' }, { status: 'UNKNOWN' }]) {
+    entries.length = 0;
+    const responses = typeof failure === 'number'
+      ? [{ session: 'session' }, {}, failure]
+      : [{ session: 'session' }, {}, {}, failure];
+    const { client } = mockClient(responses, '', {}, logging);
+    await client.startSession();
+    await client.stopSession();
+    await assert.rejects(client.publishResults());
+    assert.equal(entries.filter(entry => entry.includes('Failed to publish coverage and results to DTP.')).length, 1);
+    assert.ok(!entries.join('\n').includes('PRIVATE_SERVER_MESSAGE'));
+  }
+});
+
+test('logging: timeout and blocked publication remain failures and never report success', async () => {
+  const entries: string[] = [];
+  const logging = { logLevel: 'debug' as const, logSink: (_level: string, message: string) => { entries.push(message); } };
+  const timeout = mockClient([
+    { session: 'session' }, {}, {}, ...Array.from({ length: 20 }, () => ({ status: 'PUBLISHING' })),
+  ], '', { PARASOFT_COVERAGE_PUBLISH_TIMEOUT_MS: '20', PARASOFT_COVERAGE_PUBLISH_POLL_INTERVAL_MS: '100' }, logging);
+  await timeout.client.startSession();
+  await timeout.client.stopSession();
+  await assert.rejects(timeout.client.publishResults(), /publication timed out/);
+  assert.equal(entries.filter(entry => entry.includes('WARN CTP coverage publication timed out')).length, 1);
+  assert.equal(entries.filter(entry => entry.includes('ERROR Failed to publish')).length, 1);
+  const blocked = mockClient([{ session: 'session' }, {}, 503, {}], '', {}, logging);
+  await blocked.client.startSession();
+  const context = await blocked.client.startTest('suite', 'case');
+  await assert.rejects(blocked.client.stopTest(context, 'PASS'), /HTTP 503/);
+  await blocked.client.stopSession();
+  await assert.rejects(blocked.client.publishResults(), /unconfirmed/);
+  assert.equal(blocked.calls.length, 4);
+  assert.ok(entries.some(entry => entry.includes('Automatic publication blocked')));
+  assert.ok(!entries.some(entry => entry.includes('Successfully published')));
+});
+
+test('logging: sink failures cannot interrupt lifecycle cleanup or publication', async () => {
+  const { client, calls } = mockClient([
+    { session: 'session' }, {}, {}, {}, {}, { status: 'PUBLISHED' },
+  ], '', {}, { logLevel: 'debug', logSink: () => { throw new Error('Private sink failure'); } });
+  await client.startSession();
+  const context = await client.startTest('suite', 'case');
+  await client.stopTest(context, 'PASS');
+  await client.stopSession();
+  await client.publishResults();
+  assert.equal(calls.length, 6);
+});
 
 test('CTP v3 lifecycle, correlation, and publication match the Java wire contract', async () => {
   const { client, calls } = mockClient([
@@ -402,6 +551,7 @@ async function browserRun(parallel: boolean, intentionalFailure = false, publica
       ...process.env,
       PARASOFT_COVERAGE_SETTINGS: settingsPath,
       PARASOFT_COVERAGE_ALLOW_INSECURE_HTTP: 'true',
+      PARASOFT_COVERAGE_LOG_LEVEL: 'debug',
       BASE_URL: `${serverURL}/app/index.htm`,
       FIXTURE_BASE_URL: `${serverURL}/app/index.htm`,
       FIXTURE_OUTPUT_DIR: join(directory, 'artifacts'),
@@ -410,6 +560,11 @@ async function browserRun(parallel: boolean, intentionalFailure = false, publica
       FIXTURE_CORRELATION_FAILURE: String(correlationFailure),
     });
     assert.equal(output.code, intentionalFailure || publicationFailure || uncertainStop || correlationFailure ? 1 : 0, output.text);
+    const logLines = output.text.split(/\r?\n/).filter(line => line.includes('[parasoft.coverage.integration]'));
+    assert.equal(logLines.filter(line => line.includes('INFO Starting Parasoft coverage session')).length, 1, output.text);
+    assert.equal(logLines.filter(line => line.includes('DEBUG Started Parasoft coverage test')).length, packagedConsumer ? 1 : 2, output.text);
+    assert.equal(logLines.filter(line => line.includes('DEBUG Stopped Parasoft coverage test')).length, uncertainStop ? 0 : packagedConsumer ? 1 : 2, output.text);
+    assert.ok(!logLines.some(line => line.includes('fixture-password') || line.includes(Buffer.from('fixture-user:fixture-password').toString('base64'))), 'Credentials leaked in coverage logs');
     assert.equal(calls.filter(call => call.path.endsWith('/session/start')).length, 1, output.text);
     assert.equal(calls.filter(call => call.path.endsWith('/session/stop')).length, 1, output.text);
     const starts = calls.filter(call => call.path.endsWith('/test/start'));
@@ -434,8 +589,14 @@ async function browserRun(parallel: boolean, intentionalFailure = false, publica
     if (uncertainStop || disablePublishing || correlationFailure) {
       assert.equal(publication, -1, output.text);
       if (uncertainStop || correlationFailure) assert.match(output.text, /automatic publication was blocked/);
+      assert.ok(logLines.some(line => line.includes(disablePublishing && !uncertainStop && !correlationFailure
+        ? 'disabled; skipping publication' : 'Automatic publication blocked')), output.text);
+      assert.ok(!logLines.some(line => line.includes('Successfully published')), output.text);
     } else {
       assert.ok(publication > sessionStop);
+      assert.equal(logLines.filter(line => line.includes('INFO Publishing coverage and test results to DTP...')).length, 1, output.text);
+      assert.equal(logLines.filter(line => line.includes(publicationFailure
+        ? 'ERROR Failed to publish coverage and results to DTP.' : 'INFO Successfully published coverage and results to DTP.')).length, 1, output.text);
     }
   } finally {
     await close(server);

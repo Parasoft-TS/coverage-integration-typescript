@@ -1,6 +1,6 @@
 {
   "name": "coverage-integration-typescript",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "private": true,
   "description": "TypeScript Playwright integration with Parasoft CTP for Java application coverage",
   "type": "module",
@@ -49,6 +49,7 @@
   "devDependencies": {
     "@playwright/test": "1.65.1",
     "@types/node": "26.6.6",
+    "coverage-integration-typescript": "file:releases/coverage-integration-typescript-0.1.6.tgz",
     "selfsigned": "5.5.0",
     "typescript": "7.0.2"
   }

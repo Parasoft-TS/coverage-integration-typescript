@@ -5,6 +5,8 @@ import { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { loadSettings, validateSettings } from './settings.js';
 import type { CoverageIntegrationSettings } from './settings.js';
+import { createCoverageLogger } from './logging.js';
+import type { CoverageLogLevel, CoverageLogSink } from './logging.js';
 
 /** Test outcome reported to CTP, matching the Java CoverageTestResult values. */
 export type CoverageTestResult = 'PASS' | 'FAIL' | 'INCOMPLETE';
@@ -61,6 +63,7 @@ function isValidSessionId(value: unknown): value is string {
  */
 export class CoverageApiClient {
   readonly #settings: CoverageIntegrationSettings;
+  readonly #logger: ReturnType<typeof createCoverageLogger>;
   private readonly transport: (url: URL, options: RequestInit) => Promise<Response>;
   private readonly apiURL: string;
   private sessionId?: string;
@@ -78,9 +81,24 @@ export class CoverageApiClient {
    */
   constructor(
     settings: CoverageIntegrationSettings,
-    options: { fetch?: typeof fetch; sessionId?: string } = {},
+    options: { fetch?: typeof fetch; sessionId?: string; logLevel?: CoverageLogLevel; logSink?: CoverageLogSink } = {},
   ) {
     this.#settings = validateSettings(settings);
+    const secrets = [this.#settings.username, this.#settings.password, this.#settings.token]
+      .filter((value): value is string => Boolean(value));
+    const encodedSecrets = secrets.flatMap(value => {
+      try {
+        return [encodeURIComponent(value)];
+      } catch {
+        return [];
+      }
+    });
+    const basicCredentials = transcode(Buffer.from(`${this.#settings.username ?? ''}:${this.#settings.password ?? ''}`, 'utf8'), 'utf8', 'latin1').toString('base64');
+    this.#logger = createCoverageLogger({
+      level: options.logLevel,
+      sink: options.logSink,
+      secrets: [...secrets, ...encodedSecrets, ...(this.#settings.username ? [basicCredentials] : [])],
+    });
     if (options.sessionId !== undefined && !isValidSessionId(options.sessionId)) {
       throw new Error('Attached CTP session ID is invalid.');
     }
@@ -90,6 +108,15 @@ export class CoverageApiClient {
     this.apiURL = (base.endsWith('/api') ? base : `${base}/api`) + `/v3/environments/${this.#settings.environmentId}`;
     const localTlsException = this.#settings.ignoreHttpsErrors === true && new URL(this.apiURL).protocol === 'https:';
     this.transport = options.fetch ?? (localTlsException ? this.requestWithUnverifiedCertificate.bind(this) : fetch);
+    this.#logger.debug('Configured Parasoft coverage API client', {
+      environment: this.#settings.environmentId,
+      authentication: this.#settings.token ? 'bearer' : this.#settings.username ? 'basic' : 'none',
+      parallel: this.#settings.parallel,
+      publish: this.#settings.publishEnabled !== false,
+    });
+    if (!this.#settings.token && !this.#settings.username) {
+      this.#logger.warn('No credentials configured for Parasoft coverage API client - requests will be unauthenticated');
+    }
     if (localTlsException && !options.fetch) {
       process.emitWarning('CTP HTTPS certificate verification is disabled for this client. Use only for isolated local testing.', {
         code: 'PARASOFT_COVERAGE_INSECURE_TLS',
@@ -150,8 +177,8 @@ export class CoverageApiClient {
    * @returns A client configured with resolved environment-variable references.
    * @throws If the file cannot be read or its settings are invalid.
    */
-  static createFromSettings(path?: string): CoverageApiClient {
-    return new CoverageApiClient(loadSettings(path));
+  static createFromSettings(path?: string, options: { logLevel?: CoverageLogLevel; logSink?: CoverageLogSink } = {}): CoverageApiClient {
+    return new CoverageApiClient(loadSettings(path), options);
   }
 
   private async request(
@@ -177,6 +204,8 @@ export class CoverageApiClient {
       headers.Authorization = `Basic ${credentials.toString('base64')}`;
     }
     try {
+      const operation = path.startsWith('/coverage/') ? '/coverage/{sessionId}' : path;
+      this.#logger.debug('Sending CTP request', { method, operation });
       const response = await this.transport(url, {
         method,
         headers,
@@ -184,6 +213,7 @@ export class CoverageApiClient {
         redirect: 'error',
         signal: AbortSignal.timeout(Math.max(1, Math.ceil(timeoutMs))),
       });
+      this.#logger.debug('Received CTP response', { method, operation, status: response.status });
       if (!response.ok) {
         await response.body?.cancel();
         throw new CoverageRequestError(`CTP ${method} request failed with HTTP ${response.status}.`);
@@ -234,6 +264,7 @@ export class CoverageApiClient {
   async startSession(): Promise<string> {
     if (this.sessionState !== 'idle') throw new Error('A coverage session is already attached, starting, or unconfirmed.');
     this.sessionState = 'starting';
+    this.#logger.info('Starting Parasoft coverage session', { environment: this.#settings.environmentId, userId: this.#settings.userId });
     try {
       const status = await this.request('/agents/session/start', 'POST', { userId: this.#settings.userId });
       if (!isValidSessionId(status.session)) {
@@ -241,9 +272,11 @@ export class CoverageApiClient {
       }
       this.sessionId = status.session;
       this.sessionState = 'active';
+      this.#logger.debug('Started Parasoft coverage session', { environment: this.#settings.environmentId });
       return status.session;
     } catch (error) {
       this.sessionState = 'unknown';
+      this.#logger.error('Failed to start Parasoft session; verify CTP connectivity, authentication and TLS configuration');
       throw error;
     }
   }
@@ -263,6 +296,7 @@ export class CoverageApiClient {
     }
     if (!this.#settings.parallel && (this.tests.size || this.startingTests)) throw new Error('Serial coverage cannot run overlapping tests.');
     const parallelId = this.#settings.parallel ? randomUUID() : undefined;
+    this.#logger.debug('Starting Parasoft coverage test', { test, testCase, parallelId });
     this.startingTests += 1;
     let status: Record<string, unknown>;
     try {
@@ -271,6 +305,7 @@ export class CoverageApiClient {
       });
     } catch (error) {
       this.uncertainTest = true;
+      this.#logger.error('Failed to start Parasoft test', { test, testCase });
       throw error;
     } finally {
       this.startingTests -= 1;
@@ -284,10 +319,12 @@ export class CoverageApiClient {
     this.tests.set(context, 'active');
     if ((rawBaggage !== undefined && rawBaggage !== null && typeof rawBaggage !== 'string')
       || (typeof rawBaggage === 'string' && (rawBaggage.length > 8192 || /[^\x20-\x7e]/.test(rawBaggage)))) {
+      this.#logger.error('CTP returned an invalid coverage correlation header');
       await this.stopTest(context, 'INCOMPLETE', 'Invalid correlation header returned by CTP.');
       throw new Error('CTP returned an invalid Baggage header.');
     }
     if (this.#settings.parallel && !returnedBaggage) {
+      this.#logger.warn('CTP did not return parallel test correlation; compatible CTP and multi-user agents are required');
       await this.stopTest(context, 'INCOMPLETE', 'Parallel correlation unavailable.');
       throw new Error('CTP did not return Baggage for parallel coverage; use CTP 2026.2+ with compatible multi-user agents.');
     }
@@ -300,9 +337,11 @@ export class CoverageApiClient {
     if (returnedBaggage && (expectedOperator
       ? operatorMembers.length !== 1 || operatorMembers[0] !== expectedOperator
       : operatorMembers.length !== 0)) {
+      this.#logger.error('CTP coverage correlation did not match the requested test');
       await this.stopTest(context, 'INCOMPLETE', 'Coverage correlation did not match the requested test.');
       throw new Error('CTP Baggage does not identify the requested coverage test.');
     }
+    this.#logger.debug('Started Parasoft coverage test', { test, testCase, parallelId });
     return context;
   }
 
@@ -320,6 +359,7 @@ export class CoverageApiClient {
     if (!['PASS', 'FAIL', 'INCOMPLETE'].includes(result)) throw new Error('Coverage test result is invalid.');
     if (message !== undefined && (typeof message !== 'string' || message.length > 8192)) throw new Error('Coverage test message exceeds the supported limit.');
     this.tests.set(context, 'stopping');
+    this.#logger.debug('Stopping Parasoft coverage test', { test: context.test, testCase: context.testCase, result });
     try {
       await this.request('/agents/test/stop', 'POST', {
         userId: this.#settings.userId,
@@ -330,9 +370,11 @@ export class CoverageApiClient {
         message,
       });
       this.tests.delete(context);
+      this.#logger.debug('Stopped Parasoft coverage test', { test: context.test, testCase: context.testCase, result });
     } catch (error) {
       this.tests.set(context, 'unknown');
       this.uncertainTest = true;
+      this.#logger.error('Failed to stop Parasoft test', { test: context.test, testCase: context.testCase });
       throw error;
     }
   }
@@ -346,11 +388,14 @@ export class CoverageApiClient {
     if (this.sessionState !== 'active') throw new Error('An active coverage session is required.');
     if (this.startingTests || [...this.tests.values()].some(state => state !== 'unknown')) throw new Error('Finish active tests before stopping the coverage session.');
     this.sessionState = 'stopping';
+    this.#logger.info('Stopping Parasoft coverage session', { environment: this.#settings.environmentId });
     try {
       await this.request('/agents/session/stop', 'POST', { userId: this.#settings.userId });
       this.sessionState = 'stopped';
+      this.#logger.debug('Stopped Parasoft coverage session', { environment: this.#settings.environmentId });
     } catch (error) {
       this.sessionState = 'unknown';
+      this.#logger.error('Failed to stop Parasoft session');
       throw error;
     }
   }
@@ -363,15 +408,22 @@ export class CoverageApiClient {
    * @throws If the session is not stopped, CTP reports an error, or polling times out.
    */
   async publishResults(options: PublishOptions = {}): Promise<void> {
-    if (this.#settings.publishEnabled === false) return;
+    if (this.#settings.publishEnabled === false) {
+      this.#logger.info('Publishing coverage and test results to DTP is disabled; skipping publication.');
+      return;
+    }
     if (!this.sessionId || this.sessionState !== 'stopped') throw new Error('Stop the coverage session before publishing.');
-    if (this.uncertainTest) throw new Error('Coverage test state is unconfirmed; inspect CTP before publishing.');
+    if (this.uncertainTest) {
+      this.#logger.error('Automatic publication blocked because coverage test state is unconfirmed');
+      throw new Error('Coverage test state is unconfirmed; inspect CTP before publishing.');
+    }
     if (this.publicationState !== 'idle') throw new Error('Coverage publication was already requested or is unconfirmed.');
     if (options.analysisType !== undefined && !['FUNCTIONAL_TEST', 'MANUAL_TEST', 'UNIT_TEST', 'OTHER'].includes(options.analysisType)) throw new Error('Coverage analysis type is invalid.');
     for (const value of [options.testConfig, options.toolName]) {
       if (value !== undefined && (typeof value !== 'string' || value.length > 4096)) throw new Error('Coverage publication metadata exceeds the supported limit.');
     }
     this.publicationState = 'publishing';
+    this.#logger.info('Publishing coverage and test results to DTP...');
     try {
       const path = `/coverage/${encodeURIComponent(this.sessionId)}`;
       await this.request(path, 'POST', {
@@ -389,18 +441,22 @@ export class CoverageApiClient {
           Math.min(this.#settings.requestTimeoutMs, deadline - performance.now()));
         if (result.status === 'PUBLISHED') {
           this.publicationState = 'published';
+          this.#logger.info('Successfully published coverage and results to DTP.');
           return;
         }
         if (result.status === 'ERROR') throw new Error('CTP reported a coverage publication error; inspect the CTP session.');
         if (!['IN_PROGRESS', 'NOT_PUBLISHED', 'PUBLISHING'].includes(String(result.status))) {
           throw new Error('CTP returned an unknown coverage publication status.');
         }
+        this.#logger.debug('Coverage publication in progress', { status: String(result.status) });
         const remaining = deadline - performance.now();
         if (remaining > 0) await delay(Math.min(this.#settings.pollIntervalMs, remaining));
       }
+      this.#logger.warn('CTP coverage publication timed out; publication state is unconfirmed.');
       throw new Error('CTP coverage publication timed out; publication state is unconfirmed.');
     } catch (error) {
       this.publicationState = 'unknown';
+      this.#logger.error('Failed to publish coverage and results to DTP.');
       throw error;
     }
   }
