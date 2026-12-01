@@ -46,7 +46,7 @@ try {
   delete metadata.devDependencies;
   await writeFile(join(bundle, 'package.json'), `${JSON.stringify(metadata, null, 2)}\n`);
   const expected = (await files(bundle)).map(file => relative(bundle, file).replaceAll('\\', '/')).sort();
-  for (const file of ['dist/index.js', 'dist/index.d.ts', 'dist/playwright.js', 'dist/playwright.d.ts', 'dist/global-setup.js', 'dist/global-setup.d.ts']) {
+  for (const file of ['dist/index.js', 'dist/index.d.ts', 'dist/playwright.js', 'dist/playwright.d.ts', 'dist/global-setup.js', 'dist/global-setup.d.ts', 'dist/logging.js', 'dist/logging.d.ts']) {
     assert.ok(expected.includes(file), `Missing compiled public export: ${file}`);
   }
   for (const file of expected) {

@@ -37,15 +37,24 @@ Agent settings and DTP build/coverage-image configuration are separate from this
 
 ## Build the Release (Maintainers)
 
-From this library's source project directory, not your Playwright test project:
+From this library's source project directory, not your Playwright test project, first install the locked dependencies including development tools, then build the release:
+
+Prerequisites are Node.js 22.18.0 or newer, npm, and `tar` available on `PATH`. Recent Windows installations include `tar.exe`; Linux systems need their distribution's `tar` package. On Windows PowerShell, use `npm.cmd` if script execution policy blocks `npm`.
+
+Use a writable working directory that allows compiler executables to run. The native TypeScript compiler cannot run from a Linux filesystem mounted with `noexec`.
 
 ```sh
+npm ci --include=dev
 npm run build:release
 ```
 
+The TypeScript compiler is a local development dependency; installing Node.js alone is not sufficient. A source checkout does not require an existing release tarball or a dependency on `coverage-integration-typescript` itself. If your copy has no lockfile, use `npm install --include=dev` instead of `npm ci --include=dev`. Consumers installing the compiled tarball do not need to build this source project.
+
 This creates `releases/coverage-integration-typescript.tgz` and `releases/SHA256SUMS.txt`, with no version subdirectory. Share the tarball; users install it directly with npm as described under [Installation](#installation).
 
-The release command clean-compiles the current source and packages the resulting library. Version `0.1.7` includes console logging; the existing `0.1.6` tarball is retained unchanged. Checksums cover all retained stable release tarballs. `npm run build` compiles the same source without creating the tarball.
+The release command clean-compiles the current source and packages the resulting library. Version `0.1.7` includes console logging. Checksums cover the generated tarball and any retained stable release tarballs. `npm run build` compiles the same source without creating the tarball.
+
+Build and packaged-logging verification passed on 2026-12-01 on Windows x64 with Node.js 26.13.1 and Debian Linux x64 with Node.js 22.18.0 in a container. Each check started without installed dependencies or a prebuilt release, built the tarball, passed seven logging tests, and verified debug console output from a fresh tarball installation using mocked CTP responses. This verifies building and packaged logging, not Linux browser execution or live Java coverage/DTP publication. macOS has not been verified.
 
 ## Installation
 
@@ -162,6 +171,8 @@ A passing browser test alone does not prove Java coverage was collected. The lib
 
 Console logging is available in version `0.1.7`. Consumers of `0.1.6` must install the new tarball to use it.
 
+Every release build includes the logging implementation; there is no separate debug tarball or debug-build flag. Set the log level in the test runner's environment when running tests, not when building the library.
+
 Console logging defaults to `info`: session start/stop, publication start/success, and disabled publication are visible. Failures, blocked publication, and warnings are also reported. Set `PARASOFT_COVERAGE_LOG_LEVEL` to `debug`, `info`, `warn`, `error`, or `off`. Debug adds test identifiers/results, authentication mode, sanitized request operations/HTTP status, and intermediate publication status.
 
 CMD:
@@ -175,6 +186,13 @@ PowerShell:
 
 ```powershell
 $env:PARASOFT_COVERAGE_LOG_LEVEL = 'debug'
+npx playwright test
+```
+
+Bash (Linux):
+
+```sh
+export PARASOFT_COVERAGE_LOG_LEVEL=debug
 npx playwright test
 ```
 
